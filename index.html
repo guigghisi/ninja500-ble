@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Painel BLE Ninja 500</title>
+<style>
+/* VOICE: instrumento de bancada, direto e legivel no sol.
+   IDEA: um painel de moto secundario.
+   PICTURE: conta-giros grande com marcha no centro.
+   COLOUR and TYPE: fundo grafite, verde lima de destaque, vermelho na faixa alta; Barlow Condensed.
+   LAYOUT: uma coluna; gauge no topo, numeros embaixo, log no fim. */
+:root{--bg:#121416;--panel:#1c1f22;--ink:#eef1ec;--dim:#8b938c;--acc:#7bd31f;--hot:#ff4b3a;--line:#2c3135}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Barlow Condensed","Roboto Condensed",system-ui,sans-serif;overflow-x:clip}
+main{max-width:560px;margin:0 auto;padding:16px}
+h1{font-size:22px;font-weight:600;margin:4px 0 12px;display:flex;justify-content:space-between;align-items:center}
+#st{font-size:14px;color:var(--dim);font-weight:400}
+#st.on{color:var(--acc)}
+.gauge{position:relative;aspect-ratio:1/0.78;background:var(--panel);border-radius:20px;padding:8px}
+.gauge svg{width:100%;height:100%;display:block}
+.center{position:absolute;left:0;right:0;top:34%;text-align:center;pointer-events:none}
+#gear{font-size:96px;line-height:1;font-weight:700}
+#rpmTxt{font-size:20px;color:var(--dim)}
+#spd{position:absolute;left:0;right:0;bottom:10px;text-align:center;font-size:44px;font-weight:700}
+#spd small{font-size:18px;color:var(--dim);font-weight:400}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+.cell{background:var(--panel);border-radius:14px;padding:10px 14px}
+.cell b{display:block;font-size:30px;font-weight:700;white-space:nowrap}
+.cell span{font-size:14px;color:var(--dim)}
+.bar{height:8px;background:var(--line);border-radius:4px;margin-top:6px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .15s}
+button{font:inherit;font-size:18px;min-height:48px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:0 18px;cursor:pointer}
+button.main{background:var(--acc);color:#10140c;border:0;font-weight:700;flex:1}
+button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+label{display:flex;align-items:center;gap:8px;font-size:16px;color:var(--dim)}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
+#log{background:#0b0c0d;border-radius:12px;padding:10px;height:220px;overflow:auto;font:12px/1.4 ui-monospace,Consolas,monospace;color:#b9c2bb;white-space:pre-wrap;word-break:break-all}
+#info{font-size:15px;color:var(--dim);margin:6px 0}
+.warn{background:#2a1d12;color:#ffc28a;border-radius:12px;padding:12px;font-size:15px;display:none}
+@media (prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Ninja 500 · Bluetooth <span id="st">desconectado</span></h1>
+  <div class="warn" id="nobt">Este navegador não tem Web Bluetooth. Use o Chrome no Android (ou o app Bluefy no iPhone), abrindo a página por https.</div>
+
+  <div class="gauge">
+    <svg id="g" viewBox="0 0 300 234" aria-hidden="true"></svg>
+    <div class="center"><div id="gear">–</div><div id="rpmTxt">– rpm</div></div>
+    <div id="spd">– <small>km/h</small></div>
+  </div>
+
+  <div class="grid">
+    <div class="cell"><span>Acelerador</span><b id="thr">– %</b><div class="bar"><i id="thrBar"></i></div></div>
+    <div class="cell"><span>Bateria</span><b id="bat">– V</b></div>
+    <div class="cell"><span>Água</span><b id="wat">– °C</b></div>
+    <div class="cell"><span>Ar admissão</span><b id="air">– °C</b></div>
+  </div>
+  <div id="info">Modelo/VIN: –</div>
+
+  <div class="row">
+    <button class="main" id="conn">Conectar na moto</button>
+    <button id="disc" disabled>Desconectar</button>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="raw"> Mostrar frames em hex</label>
+    <button id="copy">Copiar log</button>
+  </div>
+  <div id="log"></div>
+</main>
+
+<script>
+{
+const SVC='92faec07-c075-4b7c-a6c2-bbd1d1a150f5';
+const CTRL='acf1b15c-10f9-4942-a32d-f9e019b95402';
+const NOTIFY=['3aabbb34-eac0-40f5-9d50-3a1ee6787136','02fad1bd-358e-441c-b296-fe874af38a7e','5e119eba-35a7-4463-a7af-7fa40a302350'];
+const NAMES={0x03:'model_info',0x08:'meter_init',0x0B:'phone_model',0x13:'keepalive',0x1A:'gen_setting_cap',0x1B:'gen_settings',0x1D:'common_service',0x1E:'service_indicator',0x20:'ack',0x30:'status_report',0x40:'mc_info_config',0x41:'mc_info',0x42:'emc_info',0x45:'riding_log_ext',0x47:'vehicle_setting_config',0x48:'vehicle_settings',0x4A:'riding_log_mid',0x4B:'riding_log_high'};
+const STARTUP=[0x03,0x40,0x1A,0x1D,0x47,0x0B,0x41,0x1B,0x48,0x1E,0x08,0x45,0x42];
+const MAXRPM=12000, REDLINE=10500;
+
+const $=id=>document.getElementById(id);
+const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
+const h2=n=>'0x'+n.toString(16).toUpperCase().padStart(2,'0');
+let dev=null,ctrl=null,frames=[],lastFrame=0,count=0,probeTimer=null,logLines=[];
+
+function log(s){
+  const t=new Date().toTimeString().slice(0,8);
+  logLines.push(t+' '+s); if(logLines.length>800) logLines.splice(0,logLines.length-800);
+  const el=$('log'); el.textContent=logLines.slice(-200).join('\n'); el.scrollTop=el.scrollHeight;
+}
+function status(s,on){$('st').textContent=s;$('st').className=on?'on':''}
+
+// ---------- frames enviados
+const simple=(id,tail=0)=>new Uint8Array([id,0,tail]);
+function filled(n,head,sets){const f=new Uint8Array(n).fill(0xFF);f.set(head,0);for(const [i,v] of sets)f.set(v,i);return f}
+function phoneModel(m){
+  const d=new Uint8Array(35); d.set([0x0B,0x20,0x00,0xFF,0xFF]);
+  const raw=new TextEncoder().encode(m);
+  for(let i=0;i<3;i++){const c=raw.slice(i*8,i*8+8);if(!c.length)break;const b=5+i*10;d[b]=0x05;d[b+1]=i+1;d.set(c,b+2)}
+  return d;
+}
+function build(id){
+  switch(id){
+    case 0x0B: return phoneModel('Android');
+    case 0x1B: return filled(15,[0x1B,0x0C,0x00],[[5,[0x05,0x0A,0x00]]]);
+    case 0x48: return filled(45,[0x48,0x2A,0x00],[[5,[0x05,0x09,0x00]]]);
+    case 0x1E: return filled(45,[0x1E,0x2A,0x01],[[5,[0x05,0x0C,0x00]],[15,[0x05,0x0D,0x00]],[25,[0x05,0x0E,0x00]]]);
+    case 0x08: return new Uint8Array([0x08,0x0C,0x00,0xFF,0xFF,0x0A,0x08,0x01,0x78,0x03,0xE8,0x00,0xC8,0x00,0x64]);
+    case 0x42: return simple(0x42,0x01);
+    default: return simple(id);
+  }
+}
+function isResp(cmd,f){
+  if(!f.length) return false;
+  const ack=f.length>3&&f[0]===0x20;
+  if(cmd===0x08) return ack&&(f[3]===0x08||f[3]===0x13);
+  if(cmd===0x45||cmd===0x42) return ack&&f[3]===cmd;
+  if(cmd===0x0B) return f[0]===0x20;
+  return f[0]===cmd||(ack&&f[3]===cmd);
+}
+
+// ---------- decodificacao (escalas da config Z500)
+function parseMid(d){const o={};
+  if(d.length>10)o.kmh=((d[9]&1)<<8)|d[10];
+  if(d.length>12)o.rpm=((d[11]&0x7F)<<8)|d[12];
+  if(d.length>13)o.gear=d[13]&0x0F;
+  if(d.length>14)o.thr=d[14]*0.3921568627;
+  return o}
+function parseMc(d){return d.length>14?{bat:d[14]*20/256}:{}}
+function parseExt(d){const o={};
+  if(d.length>17&&d[17]!==0xFF)o.wat=d[17]-40;
+  if(d.length>20&&d[20]!==0xFF)o.air=d[20]-40;
+  return o}
+function parseModel(d){const p={};let i=5;
+  while(i+2<d.length){if(d[i]!==0x02){i++;continue}
+    const tag=d[i+1];let e=i+2;while(e<d.length&&d[e]!==0x02&&d[e]!==0xFF)e++;
+    const t=new TextDecoder('ascii').decode(d.slice(i+2,e)).replace(/\0/g,'').trim();
+    if(t)p[tag]=t;i=e}
+  return (p[0x71]||'')+(p[0x72]||'')+(p[0x73]||'')}
+
+// ---------- tela
+function drawGauge(rpm){
+  const s=$('g'),cx=150,cy=150,r=120,a0=-215,a1=35;
+  const ang=v=>(a0+(a1-a0)*Math.min(v,MAXRPM)/MAXRPM)*Math.PI/180;
+  const pt=(v,rr)=>[cx+rr*Math.cos(ang(v)),cy+rr*Math.sin(ang(v))];
+  const arc=(v0,v1,rr)=>{const [x0,y0]=pt(v0,rr),[x1,y1]=pt(v1,rr);const big=(ang(v1)-ang(v0))>Math.PI?1:0;return `M${x0} ${y0}A${rr} ${rr} 0 ${big} 1 ${x1} ${y1}`};
+  let ticks='';
+  for(let k=0;k<=MAXRPM;k+=1000){const [x0,y0]=pt(k,r-6),[x1,y1]=pt(k,r+8),[tx,ty]=pt(k,r-24);
+    ticks+=`<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="${k>=REDLINE?'#ff4b3a':'#8b938c'}" stroke-width="2"/>`;
+    if(k%2000===0)ticks+=`<text x="${tx}" y="${ty+5}" fill="#8b938c" font-size="14" text-anchor="middle">${k/1000}</text>`}
+  const v=Math.max(0,rpm||0);
+  s.innerHTML=`<path d="${arc(0,MAXRPM,r)}" stroke="#2c3135" stroke-width="14" fill="none" stroke-linecap="round"/>
+  <path d="${arc(REDLINE,MAXRPM,r)}" stroke="#5a1f19" stroke-width="14" fill="none"/>
+  ${v>0?`<path d="${arc(0,Math.max(v,40),r)}" stroke="${v>=REDLINE?'#ff4b3a':'#7bd31f'}" stroke-width="14" fill="none" stroke-linecap="round"/>`:''}
+  ${ticks}`;
+}
+const st={};
+function render(){
+  drawGauge(st.rpm);
+  $('gear').textContent=st.gear==null?'–':(st.gear===0?'N':st.gear);
+  $('rpmTxt').textContent=(st.rpm??'–')+' rpm';
+  $('spd').innerHTML='';$('spd').append(String(st.kmh??'–')+' ');const sm=document.createElement('small');sm.textContent='km/h';$('spd').append(sm);
+  $('thr').textContent=st.thr==null?'– %':st.thr.toFixed(0)+' %';
+  $('thrBar').style.width=(st.thr||0)+'%';
+  $('bat').textContent=st.bat==null?'– V':st.bat.toFixed(2)+' V';
+  $('wat').textContent=(st.wat??'–')+' °C';
+  $('air').textContent=(st.air??'–')+' °C';
+}
+
+// ---------- BLE
+function onNotify(e){
+  const d=new Uint8Array(e.target.value.buffer.slice(0));
+  if(!d.length)return;
+  frames.push(d); if(frames.length>512)frames.splice(0,frames.length-512);
+  lastFrame=Date.now(); count++;
+  const id=d[0];
+  if($('raw').checked) log('<- '+h2(id)+' '+(NAMES[id]||'?')+' '+hex(d));
+  if(id===0x4A)Object.assign(st,parseMid(d));
+  else if(id===0x41)Object.assign(st,parseMc(d));
+  else if(id===0x45)Object.assign(st,parseExt(d));
+  else if(id===0x03){const v=parseModel(d);$('info').textContent='Modelo/VIN: '+(v||'?');log('Modelo/VIN: '+v)}
+  else return;
+  render();
+}
+async function send(data){
+  if($('raw').checked) log('-> '+h2(data[0])+' '+(NAMES[data[0]]||'?')+' '+hex(data));
+  await ctrl.writeValueWithResponse(data);
+}
+async function waitResp(cmd,start,ms=3000){
+  const end=Date.now()+ms;
+  while(Date.now()<end){if(frames.slice(start).some(f=>isResp(cmd,f)))return true;await new Promise(r=>setTimeout(r,50))}
+  return false;
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function startup(){
+  log('Enviando sequência de inicialização…');
+  await sleep(1000);
+  for(const id of STARTUP){
+    let ok=false;
+    for(let a=1;a<=3&&!ok;a++){
+      const start=frames.length;
+      await send(build(id));
+      if(id===0x42){ok=true;break}
+      ok=await waitResp(id,start);
+      if(!ok){log(`  sem resposta para ${h2(id)} (tentativa ${a}/3)`);await sleep(1000)}
+    }
+    log(`  ${h2(id)} ${NAMES[id]} ${ok?'ok':'SEM RESPOSTA (seguindo)'}`);
+    await sleep(200);
+  }
+  log('Inicialização concluída. Ligue o motor para ver RPM/velocidade.');
+}
+async function connect(){
+  try{
+    status('procurando…');
+    dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Kawasaki'}],optionalServices:[SVC]});
+    dev.addEventListener('gattserverdisconnected',()=>{status('desconectado');log('Desconectado.');clearInterval(probeTimer);$('conn').disabled=false;$('disc').disabled=true});
+    log('Conectando em '+dev.name+'…'); status('conectando…');
+    const srv=await dev.gatt.connect();
+    const svc=await srv.getPrimaryService(SVC);
+    ctrl=await svc.getCharacteristic(CTRL);
+    for(const u of NOTIFY){
+      const c=await svc.getCharacteristic(u);
+      c.addEventListener('characteristicvaluechanged',onNotify);
+      await c.startNotifications();  // aqui o Android pede a senha do painel, se ainda nao pareou
+    }
+    status('conectado',true); $('conn').disabled=true; $('disc').disabled=false;
+    await startup();
+    probeTimer=setInterval(()=>{if(dev?.gatt.connected&&Date.now()-lastFrame>20000){lastFrame=Date.now();send(simple(0x41)).catch(()=>{})}},5000);
+  }catch(e){
+    log('Erro: '+e.message); status('erro');
+    if(/auth|encrypt|pair/i.test(e.message)) log('Pareie a moto em Configurações > Bluetooth do Android (senha no painel) e tente de novo.');
+  }
+}
+$('conn').addEventListener('click',connect);
+$('disc').addEventListener('click',()=>{dev?.gatt.connected&&dev.gatt.disconnect()});
+$('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(logLines.join('\n'));log('Log copiado.')}catch{log('Não consegui copiar; selecione o texto manualmente.')}});
+if(!navigator.bluetooth){$('nobt').style.display='block';$('conn').disabled=true}
+render();
+}
+</script>
+</body>
+</html>
