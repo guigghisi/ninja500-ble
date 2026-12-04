@@ -66,6 +66,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
     <button id="disc" disabled>Desconectar</button>
   </div>
   <div class="row">
+    <label><input type="checkbox" id="all"> Mostrar todos os dispositivos</label>
     <label><input type="checkbox" id="raw"> Mostrar frames em hex</label>
     <button id="copy">Copiar log</button>
   </div>
@@ -215,11 +216,21 @@ async function startup(){
 async function connect(){
   try{
     status('procurando…');
-    dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Kawasaki'}],optionalServices:[SVC]});
+    const opts=$('all').checked
+      ?{acceptAllDevices:true,optionalServices:[SVC]}
+      :{filters:[{namePrefix:'Kawasaki'},{namePrefix:'KAWASAKI'},{services:[SVC]}],optionalServices:[SVC]};
+    log($('all').checked?'Procurando TODOS os dispositivos…':'Procurando Kawasaki…');
+    dev=await navigator.bluetooth.requestDevice(opts);
     dev.addEventListener('gattserverdisconnected',()=>{status('desconectado');log('Desconectado.');clearInterval(probeTimer);$('conn').disabled=false;$('disc').disabled=true});
     log('Conectando em '+dev.name+'…'); status('conectando…');
     const srv=await dev.gatt.connect();
-    const svc=await srv.getPrimaryService(SVC);
+    let svc;
+    try{svc=await srv.getPrimaryService(SVC)}
+    catch(e){
+      log('Este dispositivo não tem o serviço Rideology ('+SVC+').');
+      try{const all=await srv.getPrimaryServices();log('Serviços encontrados: '+(all.map(s=>s.uuid).join(', ')||'nenhum visível'))}catch{}
+      dev.gatt.disconnect();throw e;
+    }
     ctrl=await svc.getCharacteristic(CTRL);
     for(const u of NOTIFY){
       const c=await svc.getCharacteristic(u);
@@ -231,6 +242,7 @@ async function connect(){
     probeTimer=setInterval(()=>{if(dev?.gatt.connected&&Date.now()-lastFrame>20000){lastFrame=Date.now();send(simple(0x41)).catch(()=>{})}},5000);
   }catch(e){
     log('Erro: '+e.message); status('erro');
+    if(e.name==='NotFoundError') log('Nada escolhido/encontrado. Confira: ignição ligada, Bluetooth ligado no menu do painel, app Rideology fechado (forçar parada), permissão "Dispositivos próximos" e Localização ligadas para o Chrome. Ou marque "Mostrar todos os dispositivos".');
     if(/auth|encrypt|pair/i.test(e.message)) log('Pareie a moto em Configurações > Bluetooth do Android (senha no painel) e tente de novo.');
   }
 }
