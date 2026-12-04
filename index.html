@@ -39,6 +39,18 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 #log{background:#0b0c0d;border-radius:12px;padding:10px;height:220px;overflow:auto;font:12px/1.4 ui-monospace,Consolas,monospace;color:#b9c2bb;white-space:pre-wrap;word-break:break-all}
 #info{font-size:15px;color:var(--dim);margin:6px 0}
 .warn{background:#2a1d12;color:#ffc28a;border-radius:12px;padding:12px;font-size:15px;display:none}
+#params{margin-top:28px;border-top:1px solid var(--line);padding-top:8px}
+h2{font-size:22px;font-weight:600;margin:14px 0 6px}
+.note{font-size:15px;color:var(--dim);margin:4px 0 8px}
+.note b{color:var(--ink)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;color:var(--dim);font-weight:400;padding:6px;border-bottom:1px solid var(--line)}
+td{padding:6px;border-bottom:1px solid var(--line);vertical-align:top}
+td.v{font-weight:700;white-space:nowrap}
+td.m{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--dim);word-break:break-all}
+td.y{color:var(--acc)}td.n{color:#6b726c}
+tr.fresh td.v{color:var(--acc)}
 @media (prefers-reduced-motion:reduce){.bar i{transition:none}}
 </style>
 </head>
@@ -71,6 +83,15 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
     <button id="copy">Copiar log</button>
   </div>
   <div id="log"></div>
+
+  <section id="params">
+    <h2>Todos os parâmetros</h2>
+    <p class="note">Tudo o que o protocolo Bluetooth conhece. <b>Suporte</b> vem da própria moto (quadro 0x40) logo depois de conectar: <b>sim</b> = a moto diz que envia; <b>não</b> = não envia. <b>Valor</b> atualiza ao vivo. Ignição ligada mostra bateria/temperaturas; RPM, marcha e velocidade só com o motor ligado.</p>
+    <div class="row"><label><input type="checkbox" id="onlySup"> Só os suportados</label><button id="pCopy">Copiar tabela</button></div>
+    <div class="scroll"><table id="pt"><thead><tr><th>Parâmetro</th><th>Valor</th><th>Suporte</th><th>Quadro</th></tr></thead><tbody></tbody></table></div>
+    <h2>Quadros recebidos</h2>
+    <div class="scroll"><table id="ft"><thead><tr><th>ID</th><th>Nome</th><th>Qtd</th><th>Último (hex)</th></tr></thead><tbody></tbody></table></div>
+  </section>
 </main>
 
 <script>
@@ -171,6 +192,94 @@ function render(){
   $('air').textContent=(st.air??'–')+' °C';
 }
 
+// ---------- lista completa de parametros
+const u16=(d,h,l)=>(d[h]<<8)|d[l];
+// [chave, nome, unidade, quadro, bytes usados, decodificador, nome do flag no 0x40]
+const P=[
+ ['rpm','RPM','rpm',0x4A,[11,12],d=>((d[11]&0x7F)<<8)|d[12],'engine_speed'],
+ ['kmh','Velocidade (roda)','km/h',0x4A,[9,10],d=>((d[9]&1)<<8)|d[10],'wheel_speed'],
+ ['kmh2','Velocidade (escala alternativa)','km/h',0x4A,[9,10],d=>(u16(d,9,10)*0.01220703125).toFixed(1),'wheel_speed'],
+ ['gear','Marcha','',0x4A,[13],d=>(d[13]&0x0F)===0?'N':d[13]&0x0F,'gear_position'],
+ ['thr','Acelerador','%',0x4A,[14],d=>(d[14]*0.3921568627).toFixed(1),'throttle_position'],
+ ['fi','Status injeção','',0x4A,[7,8],d=>(u16(d,7,8)*1e-4*100/140).toFixed(3),'fuel_injection'],
+ ['acc','Aceleração','g',0x4A,[17,18],d=>((((d[17]&1)<<8)|d[18])*0.01-2).toFixed(2),'acceleration'],
+ ['lean','Inclinação','°',0x4A,[19,20],d=>((((d[19]&7)<<8)|d[20])*0.1953125-100).toFixed(1),'lean_angle'],
+ ['whf','Wheelie (flag)','',0x4A,[21],d=>d[21]&3,'wheelie_flag'],
+ ['wha','Wheelie (ângulo)','°',0x4A,[22,23],d=>((((d[22]&7)<<8)|d[23])*0.09765625).toFixed(1),'wheelie_angle'],
+ ['tcsh','Controle de tração (nível alto)','',0x4A,[24],d=>d[24]>>4,'tcs_level_hb'],
+ ['tcsl','Controle de tração (nível baixo)','',0x4A,[24],d=>d[24]&15,'tcs_level_lb'],
+ ['rtq','Torque pedido pelo piloto','',0x4A,[27,28],d=>((((d[27]&0x3F)<<8)|d[28])*0.2).toFixed(0),'rider_torque_request'],
+ ['etq','Torque pedido ao motor','',0x4A,[29,30],d=>((((d[29]&0x3F)<<8)|d[30])*0.2).toFixed(0),'engine_torque_request'],
+ ['atq','Torque real do motor','',0x4A,[31,32],d=>((((d[31]&0x3F)<<8)|d[32])*0.2).toFixed(0),'engine_torque_actual'],
+ ['abs','ABS status (diant./tras./erro)','',0x4A,[35,36,37],d=>`${d[37]&1}/${(d[37]>>1)&1}/${(d[37]>>2)&3}`,null],
+ ['brk','Pressão freio dianteiro','',0x4A,[35,36,39],d=>(d[39]*0.1953125).toFixed(1),null],
+ ['absi','Indicador ABS','',0x4A,[45,46,47],d=>d[47]&7,null],
+ ['bat','Bateria (ECU)','V',0x41,[14],d=>(d[14]*20/256).toFixed(2),'ecu_battery12V'],
+ ['mbat','Bateria (painel)','V',0x41,[34],d=>(d[34]*0.1).toFixed(1),'meter_battery12V'],
+ ['odo','Hodômetro','km',0x41,[27,28,29],d=>((d[27]&15)<<16)|(d[28]<<8)|d[29],'odometer'],
+ ['fuel','Nível de combustível','barras',0x41,[30],d=>d[30]&15,'fuel_gauge'],
+ ['tfc','Combustível total consumido','L',0x41,[7,8,9,10],d=>(((d[7]<<24)|(d[8]<<16)|(d[9]<<8)|d[10])*0.01).toFixed(2),'total_fuel_consumed'],
+ ['avgm','Consumo médio','km/L',0x41,[32,33],d=>((((d[32]&3)<<8)|d[33])*0.1).toFixed(1),'average_fuel_mileage'],
+ ['fcon','Consumo','km/L',0x41,[49,50],d=>((((d[49]&3)<<8)|d[50])*0.1).toFixed(1),'fuel_consumption'],
+ ['tripa','Trip A','km',0x41,[37,38,39],d=>((((d[37]&1)<<16)|(d[38]<<8)|d[39])*0.1).toFixed(1),'tripA'],
+ ['tripb','Trip B','km',0x41,[40,41,42],d=>((((d[40]&1)<<16)|(d[41]<<8)|d[42])*0.1).toFixed(1),'tripB'],
+ ['avgs','Velocidade média','km/h',0x41,[43],d=>d[43],'average_speed'],
+ ['oat','Temperatura externa','°C',0x41,[44],d=>d[44]-60,'outer_air_temperature'],
+ ['rng','Autonomia','km',0x41,[47,48],d=>((d[47]&3)<<8)|d[48],'range'],
+ ['rngs','Autonomia (símbolo)','',0x41,[47],d=>(d[47]&0x30)>>4,'range_symbol'],
+ ['ttime','Tempo total','',0x41,[51,52],d=>((d[51]&0x1F)<<8)|d[52],'total_time'],
+ ['wat','Temperatura da água','°C',0x45,[17],d=>d[17]-40,'engine_water_temperature'],
+ ['oil','Temperatura do óleo','°C',0x45,[19],d=>d[19]-60,'engine_oil_temperature'],
+ ['iat','Temperatura do ar de admissão','°C',0x45,[20],d=>d[20]-40,'inlet_air_temperature'],
+ ['dist','Distância total','km',0x45,[7,8,9,10],d=>(((d[7]<<24)|(d[8]<<16)|(d[9]<<8)|d[10])*0.1).toFixed(1),'total_distance_traveled'],
+ ['frate','Vazão de combustível','',0x45,[11,12],d=>(u16(d,11,12)*0.02).toFixed(2),'engine_fuel_rate'],
+ ['ifc','Consumo instantâneo','km/L',0x45,[27,28],d=>((((d[27]&3)<<8)|d[28])*0.1).toFixed(1),'instant_fuel_consumption'],
+ ['tpf','Pressão pneu dianteiro','kPa',0x45,[47],d=>(d[47]*1.373+100).toFixed(0),null],
+ ['tpr','Pressão pneu traseiro','kPa',0x45,[48],d=>(d[48]*1.373+100).toFixed(0),null],
+ ['odo2','Hodômetro (quadro 0x45)','km',0x45,[57,58,59],d=>((d[57]&15)<<16)|(d[58]<<8)|d[59],'odometer'],
+ ['ay','Aceleração lateral','g',0x4B,[15,16,21,22],d=>(u16(d,22,21)*4.1768/32768-4.1768).toFixed(2),null],
+ ['ax','Aceleração longitudinal','g',0x4B,[25,26,31,32],d=>(u16(d,32,31)*4.1768/32768-4.1768).toFixed(2),null],
+ ['az','Aceleração vertical','g',0x4B,[35,36,41,42],d=>(u16(d,42,41)*4.1768/32768-4.1768).toFixed(2),null],
+ ['ssr','Curso suspensão traseira','',0x4B,[5,6,7,8],d=>(u16(d,7,8)*0.015625).toFixed(1),null],
+ ['ssf','Curso suspensão dianteira','',0x4B,[5,6,9,10],d=>(u16(d,9,10)*0.015625).toFixed(1),null],
+];
+const FLAGS={total_distance_traveled:[7,6],total_fuel_consumed:[7,4],engine_fuel_rate:[7,2],ecu_battery12V:[7,0],engine_water_temperature:[8,6],engine_oil_temperature:[8,4],inlet_air_temperature:[8,2],fuel_injection:[9,4],wheel_speed:[9,2],engine_speed:[9,0],gear_position:[10,4,0xF0],throttle_position:[10,2],acceleration:[10,0],lean_angle:[11,6],wheelie_flag:[11,4],wheelie_angle:[11,2],tcs_level_hb:[11,0],tcs_level_lb:[12,6],rider_torque_request:[12,4],engine_torque_request:[12,2],engine_torque_actual:[12,0],odometer:[27,6],fuel_gauge:[27,4],average_fuel_mileage:[27,2],meter_battery12V:[27,0],tripA:[28,6],tripB:[28,4],average_speed:[28,2],outer_air_temperature:[28,0],range_symbol:[29,6],range:[29,4],fuel_consumption:[29,2],total_time:[29,0],instant_fuel_consumption:[31,2]};
+const pv={},sup={},fstat={};
+function pRow(p){
+  const [k,name,unit,fr,,,flag]=p; const v=pv[k]; const s=flag?sup[flag]:undefined;
+  if($('onlySup').checked&&s!==true) return '';
+  const val=v==null?'–':(v==='FF'?'sem dado (FF)':v+(unit?' '+unit:''));
+  const sc=s===true?'<td class="y">sim</td>':s===false?'<td class="n">não</td>':'<td class="n">?</td>';
+  return `<tr id="p_${k}"><td>${name}</td><td class="v">${val}</td>${sc}<td class="m">${h2(fr)}</td></tr>`;
+}
+function pRender(){
+  $('pt').tBodies[0].innerHTML=P.map(pRow).join('');
+  $('ft').tBodies[0].innerHTML=Object.keys(fstat).sort((a,b)=>a-b).map(id=>{const f=fstat[id];return `<tr><td class="m">${h2(+id)}</td><td>${NAMES[id]||'?'}</td><td>${f.n}</td><td class="m">${f.hex}</td></tr>`}).join('');
+}
+let pPending=false;
+function paramFeed(d){
+  const id=d[0];
+  fstat[id]=fstat[id]||{n:0,hex:''}; fstat[id].n++; fstat[id].hex=hex(d);
+  if(id===0x40&&d.length>=32){
+    for(const [n,[i,sh,m]] of Object.entries(FLAGS)){const mode=(d[i]&(m||(3<<sh)))>>sh;sup[n]=mode===0||mode===1}
+    log('Quadro 0x40: moto informa '+Object.values(sup).filter(Boolean).length+' parâmetros suportados.');
+  }
+  for(const p of P){
+    if(p[3]!==id) continue;
+    const idx=p[4];
+    if(Math.max(...idx)>=d.length){pv[p[0]]=null;continue}
+    pv[p[0]]=idx.every(i=>d[i]===0xFF)?'FF':p[5](d);
+  }
+  if(!pPending){pPending=true;requestAnimationFrame(()=>{pPending=false;pRender()})}
+}
+$('onlySup').addEventListener('change',pRender);
+$('pCopy').addEventListener('click',async()=>{
+  const lines=P.map(p=>`${p[1]}\t${pv[p[0]]??'-'}\t${p[2]}\tsuporte=${p[6]?(sup[p[6]]??'?'):'?'}\t${h2(p[3])}`);
+  lines.push('','Quadros:');for(const id of Object.keys(fstat))lines.push(`${h2(+id)} n=${fstat[id].n} ${fstat[id].hex}`);
+  try{await navigator.clipboard.writeText(lines.join('\n'));log('Tabela copiada.')}catch{log('Não consegui copiar.')}
+});
+pRender();
+
 // ---------- BLE
 function onNotify(e){
   const d=new Uint8Array(e.target.value.buffer.slice(0));
@@ -178,6 +287,7 @@ function onNotify(e){
   frames.push(d); if(frames.length>512)frames.splice(0,frames.length-512);
   lastFrame=Date.now(); count++;
   const id=d[0];
+  paramFeed(d);
   if($('raw').checked) log('<- '+h2(id)+' '+(NAMES[id]||'?')+' '+hex(d));
   if(id===0x4A)Object.assign(st,parseMid(d));
   else if(id===0x41)Object.assign(st,parseMc(d));
