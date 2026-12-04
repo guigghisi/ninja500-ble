@@ -38,6 +38,9 @@ label{display:flex;align-items:center;gap:8px;font-size:16px;color:var(--dim)}
 input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
 #log{background:#0b0c0d;border-radius:12px;padding:10px;height:220px;overflow:auto;font:12px/1.4 ui-monospace,Consolas,monospace;color:#b9c2bb;white-space:pre-wrap;word-break:break-all}
 #info{font-size:15px;color:var(--dim);margin:6px 0}
+.guide{background:var(--panel);border-radius:14px;padding:10px 14px;margin-bottom:12px;font-size:16px}
+.guide summary{font-size:18px;font-weight:600;cursor:pointer;min-height:32px}
+.guide ol{padding-left:20px;margin:8px 0}.guide li{margin:6px 0}.guide b{color:var(--acc)}
 .warn{background:#2a1d12;color:#ffc28a;border-radius:12px;padding:12px;font-size:15px;display:none}
 #params{margin-top:28px;border-top:1px solid var(--line);padding-top:8px}
 h2{font-size:22px;font-weight:600;margin:14px 0 6px}
@@ -57,6 +60,18 @@ tr.fresh td.v{color:var(--acc)}
 <body>
 <main>
   <h1>Ninja 500 · Bluetooth <span id="st">desconectado</span></h1>
+  <details class="guide" open><summary>Roteiro de teste na moto</summary>
+    <ol>
+      <li>No celular: Configurações → Apps → Rideology → <b>Forçar parada</b>. Depois desligue e ligue o Bluetooth.</li>
+      <li>Ligue a <b>ignição</b> (motor desligado) e fique ao lado da moto.</li>
+      <li>Toque em <b>Conectar na moto</b> com "Mostrar todos" <b>desmarcado</b>. Se a moto aparecer, escolha e pule para o passo 5.</li>
+      <li>Se não aparecer: marque <b>Mostrar todos os dispositivos</b> e tente de novo. Escolha o item que some quando você desliga a ignição (desligue, veja a lista, ligue de novo). Itens "Dispositivo desconhecido" contam.</li>
+      <li>Se conectar: espere a inicialização terminar, dê partida e veja a tabela <b>Todos os parâmetros</b>.</li>
+      <li>Se pedir senha: digite a do painel. Se der erro de pareamento: em Bluetooth do Android, <b>esqueça</b> a moto, e repita (a página vai pedir o pareamento de novo). Depois você pareia o Rideology outra vez.</li>
+      <li>Dando certo ou errado: toque em <b>Copiar relatório</b> e cole na conversa.</li>
+    </ol>
+    <p class="note">Plano B: app <b>nRF Connect</b> → SCAN → print do item da moto (nome, MAC e lista de "Service UUIDs").</p>
+  </details>
   <div class="warn" id="nobt">Este navegador não tem Web Bluetooth. Use o Chrome no Android (ou o app Bluefy no iPhone), abrindo a página por https.</div>
 
   <div class="gauge">
@@ -81,6 +96,8 @@ tr.fresh td.v{color:var(--acc)}
     <label><input type="checkbox" id="all"> Mostrar todos os dispositivos</label>
     <label><input type="checkbox" id="raw"> Mostrar frames em hex</label>
     <button id="copy">Copiar log</button>
+    <button id="reconn">Reconectar (já autorizada)</button>
+    <button id="report">Copiar relatório</button>
   </div>
   <div id="log"></div>
 
@@ -323,39 +340,75 @@ async function startup(){
   }
   log('Inicialização concluída. Ligue o motor para ver RPM/velocidade.');
 }
+const EXTRA=[0x1800,0x180a,0x180f];
+async function readStr(srv,svcId,chId){try{const c=await (await srv.getPrimaryService(svcId)).getCharacteristic(chId);return new TextDecoder().decode(await c.readValue())}catch{return null}}
+async function gattConnect(d){
+  for(let a=1;a<=3;a++){
+    try{log(`Conectando (tentativa ${a}/3)…`);return await d.gatt.connect()}
+    catch(e){log(`  falhou: ${e.name}: ${e.message}`);if(a===3)throw e;await sleep(1500)}
+  }
+}
+async function useDevice(d){
+  dev=d;
+  log(`Dispositivo: nome="${dev.name||'(sem nome)'}" id=${dev.id}`);
+  dev.addEventListener('gattserverdisconnected',()=>{status('desconectado');log('Desconectado.');clearInterval(probeTimer);$('conn').disabled=false;$('disc').disabled=true});
+  status('conectando…');
+  const srv=await gattConnect(dev);
+  log('Conectado ao GATT.');
+  const gn=await readStr(srv,0x1800,0x2a00), mf=await readStr(srv,0x180a,0x2a29), md=await readStr(srv,0x180a,0x2a24);
+  if(gn||mf||md) log(`Identificação: nome=${gn??'-'} fabricante=${mf??'-'} modelo=${md??'-'}`);
+  let svc;
+  try{svc=await srv.getPrimaryService(SVC);log('Serviço Rideology encontrado ✔')}
+  catch(e){
+    log('Serviço Rideology NÃO encontrado neste dispositivo ('+e.name+'). Provavelmente não é a moto.');
+    try{const all=await srv.getPrimaryServices();log('Serviços visíveis: '+(all.map(s=>s.uuid).join(', ')||'nenhum'))}catch{}
+    dev.gatt.disconnect();return;
+  }
+  ctrl=await svc.getCharacteristic(CTRL);
+  log('Canal de controle ok. Ativando notificações (o Android pode pedir a senha do painel)…');
+  for(const u of NOTIFY){
+    const c=await svc.getCharacteristic(u);
+    c.addEventListener('characteristicvaluechanged',onNotify);
+    try{await c.startNotifications()}
+    catch(e){log(`  notificação ${u.slice(0,8)} falhou: ${e.name}: ${e.message}`);throw e}
+    log(`  notificação ${u.slice(0,8)} ok`);
+  }
+  status('conectado',true); $('conn').disabled=true; $('disc').disabled=false;
+  await startup();
+  probeTimer=setInterval(()=>{if(dev?.gatt.connected&&Date.now()-lastFrame>20000){lastFrame=Date.now();send(simple(0x41)).catch(()=>{})}},5000);
+}
+function explain(e){
+  log(`Erro: ${e.name}: ${e.message}`); status('erro');
+  if(e.name==='NotFoundError') log('→ Nada escolhido/encontrado. Rideology forçado a parar? Ignição ligada? Permissões "Dispositivos próximos" e Localização do Chrome? Tente "Mostrar todos os dispositivos".');
+  else if(e.name==='NetworkError') log('→ A moto recusou/derrubou a conexão. Geralmente é o Rideology ainda conectado: force a parada, desligue e ligue o Bluetooth do celular e tente de novo.');
+  else if(e.name==='SecurityError'||/auth|encrypt|pair|bond/i.test(e.message)) log('→ Problema de pareamento/criptografia. Veja o passo 6 do roteiro.');
+  else if(e.name==='NotSupportedError') log('→ Operação não suportada pelo Chrome/celular. Mande este log.');
+}
 async function connect(){
   try{
     status('procurando…');
     const opts=$('all').checked
-      ?{acceptAllDevices:true,optionalServices:[SVC]}
-      :{filters:[{namePrefix:'Kawasaki'},{namePrefix:'KAWASAKI'},{services:[SVC]}],optionalServices:[SVC]};
+      ?{acceptAllDevices:true,optionalServices:[SVC,...EXTRA]}
+      :{filters:[{namePrefix:'Kawasaki'},{namePrefix:'KAWASAKI'},{services:[SVC]}],optionalServices:[SVC,...EXTRA]};
     log($('all').checked?'Procurando TODOS os dispositivos…':'Procurando Kawasaki…');
-    dev=await navigator.bluetooth.requestDevice(opts);
-    dev.addEventListener('gattserverdisconnected',()=>{status('desconectado');log('Desconectado.');clearInterval(probeTimer);$('conn').disabled=false;$('disc').disabled=true});
-    log('Conectando em '+dev.name+'…'); status('conectando…');
-    const srv=await dev.gatt.connect();
-    let svc;
-    try{svc=await srv.getPrimaryService(SVC)}
-    catch(e){
-      log('Este dispositivo não tem o serviço Rideology ('+SVC+').');
-      try{const all=await srv.getPrimaryServices();log('Serviços encontrados: '+(all.map(s=>s.uuid).join(', ')||'nenhum visível'))}catch{}
-      dev.gatt.disconnect();throw e;
-    }
-    ctrl=await svc.getCharacteristic(CTRL);
-    for(const u of NOTIFY){
-      const c=await svc.getCharacteristic(u);
-      c.addEventListener('characteristicvaluechanged',onNotify);
-      await c.startNotifications();  // aqui o Android pede a senha do painel, se ainda nao pareou
-    }
-    status('conectado',true); $('conn').disabled=true; $('disc').disabled=false;
-    await startup();
-    probeTimer=setInterval(()=>{if(dev?.gatt.connected&&Date.now()-lastFrame>20000){lastFrame=Date.now();send(simple(0x41)).catch(()=>{})}},5000);
-  }catch(e){
-    log('Erro: '+e.message); status('erro');
-    if(e.name==='NotFoundError') log('Nada escolhido/encontrado. Confira: ignição ligada, Bluetooth ligado no menu do painel, app Rideology fechado (forçar parada), permissão "Dispositivos próximos" e Localização ligadas para o Chrome. Ou marque "Mostrar todos os dispositivos".');
-    if(/auth|encrypt|pair/i.test(e.message)) log('Pareie a moto em Configurações > Bluetooth do Android (senha no painel) e tente de novo.');
-  }
+    await useDevice(await navigator.bluetooth.requestDevice(opts));
+  }catch(e){explain(e)}
 }
+async function reconnect(){
+  try{
+    if(!navigator.bluetooth.getDevices){log('Este Chrome não tem getDevices(); use Conectar.');return}
+    const list=await navigator.bluetooth.getDevices();
+    log('Dispositivos já autorizados nesta página: '+(list.map(d=>d.name||d.id).join(', ')||'nenhum'));
+    const d=list.find(x=>/kawasaki/i.test(x.name||''))||list[0];
+    if(!d){log('Nenhum. Use Conectar primeiro.');return}
+    await useDevice(d);
+  }catch(e){explain(e)}
+}
+$('reconn').addEventListener('click',reconnect);
+$('report').addEventListener('click',async()=>{
+  const r=['RELATORIO ninja500-ble',new Date().toString(),navigator.userAgent,'bluetooth API: '+(!!navigator.bluetooth),'',...logLines];
+  try{await navigator.clipboard.writeText(r.join('\n'));log('Relatório copiado. Cole na conversa.')}catch{log('Não consegui copiar.')}
+});
 $('conn').addEventListener('click',connect);
 $('disc').addEventListener('click',()=>{dev?.gatt.connected&&dev.gatt.disconnect()});
 $('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(logLines.join('\n'));log('Log copiado.')}catch{log('Não consegui copiar; selecione o texto manualmente.')}});
