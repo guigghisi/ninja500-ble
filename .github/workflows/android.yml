@@ -29,9 +29,15 @@ jobs:
       - name: Chave de assinatura fixa
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/dash.keystore"
+            printf '%s' "$KEYSTORE_B64" | tr -d '
+ ' | base64 -d > "$RUNNER_TEMP/dash.keystore"
+            PW=$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '
+')
+            echo "::add-mask::$PW"
+            echo "KS_PASS=$PW" >> "$GITHUB_ENV"
             echo "KEYSTORE_FILE=$RUNNER_TEMP/dash.keystore" >> "$GITHUB_ENV"
           else
             echo "::warning::Sem chave fixa (secret KEYSTORE_B64); usando chave de teste."
@@ -39,8 +45,6 @@ jobs:
 
       - name: Compilar APK
         working-directory: android
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Publicar na release "app"

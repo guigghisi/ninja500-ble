@@ -21,9 +21,9 @@ android {
         if (ksFile != null) {
             create("fixed") {
                 storeFile = file(ksFile)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                storePassword = System.getenv("KS_PASS")
                 keyAlias = "dash"
-                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+                keyPassword = System.getenv("KS_PASS")
             }
         }
     }
