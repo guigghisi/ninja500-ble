@@ -7,7 +7,18 @@ import android.app.AlertDialog
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Color
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.view.Gravity
+import android.widget.EditText
 import android.content.pm.PackageManager
 import android.graphics.PorterDuff
 import android.net.Uri
@@ -35,6 +46,15 @@ import org.maplibre.android.location.modes.RenderMode
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
 
 @SuppressLint("MissingPermission", "SetTextI18n")
 class MainActivity : Activity() {
@@ -50,6 +70,18 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var navCard: View
     private lateinit var navIcon: ImageView
+    private lateinit var navGlyph: TextView
+    private lateinit var radar: TextView
+    private lateinit var media: View
+    private lateinit var mArt: ImageView
+    private lateinit var mTitle: TextView
+    private lateinit var mArtist: TextView
+    private lateinit var mPlay: TextView
+    private var lastLoc: Location? = null
+    private var shownRoute = -1
+    private var shownRadars = -1
+    private var msm: MediaSessionManager? = null
+    private var mc: MediaController? = null
     private lateinit var navTitle: TextView
     private lateinit var navText: TextView
     private lateinit var navDebug: TextView
@@ -78,6 +110,23 @@ class MainActivity : Activity() {
         status = findViewById(R.id.status)
         navCard = findViewById(R.id.navCard)
         navIcon = findViewById(R.id.navIcon)
+        navGlyph = findViewById(R.id.navGlyph)
+        radar = findViewById(R.id.radar)
+        media = findViewById(R.id.media)
+        mArt = findViewById(R.id.mArt)
+        mTitle = findViewById(R.id.mTitle)
+        mArtist = findViewById(R.id.mArtist)
+        mPlay = findViewById(R.id.mPlay)
+        findViewById<View>(R.id.mPrev).setOnClickListener { mc?.transportControls?.skipToPrevious() }
+        findViewById<View>(R.id.mNext).setOnClickListener { mc?.transportControls?.skipToNext() }
+        mPlay.setOnClickListener {
+            val c = mc ?: return@setOnClickListener
+            if (c.playbackState?.state == PlaybackState.STATE_PLAYING) c.transportControls.pause() else c.transportControls.play()
+        }
+        findViewById<View>(R.id.btnSearch).setOnClickListener { searchDialog() }
+        Voice.init(this)
+        Voice.enabled = Prefs.voiceOn(this)
+        Radars.enabled = Prefs.radarsOn(this)
         navTitle = findViewById(R.id.navTitle)
         navText = findViewById(R.id.navText)
         navDebug = findViewById(R.id.navDebug)
@@ -102,6 +151,8 @@ class MainActivity : Activity() {
 
         mapView.onCreate(savedInstanceState)
         setupMap()
+        startLocation()
+        setupMedia()
 
         if (missingRuntimePerms().isNotEmpty() || !notifListenerOn() || !Settings.canDrawOverlays(this)) {
             setupWizard()
@@ -116,6 +167,7 @@ class MainActivity : Activity() {
         super.onResume()
         mapView.onResume()
         OverlayService.hide(this)
+        setupMedia()
         BikeState.addListener(listener)
         render()
         main.post(ticker)
@@ -128,7 +180,13 @@ class MainActivity : Activity() {
         super.onPause()
     }
     override fun onStop() { mapView.onStop(); super.onStop() }
-    override fun onDestroy() { mapView.onDestroy(); super.onDestroy() }
+    override fun onDestroy() {
+        try { getSystemService(LocationManager::class.java)?.removeUpdates(locListener) } catch (_: Exception) {}
+        try { msm?.removeOnActiveSessionsChangedListener(sessListener) } catch (_: Exception) {}
+        mc?.unregisterCallback(mcb)
+        mapView.onDestroy()
+        super.onDestroy()
+    }
     override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); mapView.onSaveInstanceState(outState) }
 
@@ -146,7 +204,34 @@ class MainActivity : Activity() {
             map = m
             m.uiSettings.isCompassEnabled = false
             m.uiSettings.isRotateGesturesEnabled = true
-            m.setStyle(Style.Builder().fromUri(MAP_STYLE)) { style -> enableLocation(m, style) }
+            m.uiSettings.setAttributionMargins(16, 0, 0, 16)
+            m.uiSettings.attributionGravity = Gravity.TOP or Gravity.END
+            m.uiSettings.logoGravity = Gravity.TOP or Gravity.END
+            m.uiSettings.setLogoMargins(0, 0, 120, 16)
+            m.setStyle(Style.Builder().fromUri(MAP_STYLE)) { style ->
+                style.addSource(GeoJsonSource("route"))
+                style.addLayer(
+                    LineLayer("route-line", "route").withProperties(
+                        PropertyFactory.lineColor(getColor(R.color.acc)),
+                        PropertyFactory.lineWidth(7f),
+                        PropertyFactory.lineOpacity(0.9f),
+                        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+                    )
+                )
+                style.addSource(GeoJsonSource("radars"))
+                style.addLayer(
+                    CircleLayer("radar-pts", "radars").withProperties(
+                        PropertyFactory.circleColor(getColor(R.color.hot)),
+                        PropertyFactory.circleRadius(6f),
+                        PropertyFactory.circleStrokeColor(Color.WHITE),
+                        PropertyFactory.circleStrokeWidth(2f)
+                    )
+                )
+                shownRoute = -1; shownRadars = -1
+                enableLocation(m, style)
+                render()
+            }
         }
     }
 
@@ -177,6 +262,138 @@ class MainActivity : Activity() {
         } catch (_: Exception) {}
     }
 
+    // ---------- GPS (rota e radares)
+    private val locListener = object : LocationListener {
+        override fun onLocationChanged(l: Location) { onLoc(l) }
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+        @Deprecated("API < 29") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+    }
+
+    private fun startLocation() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
+        val lm = getSystemService(LocationManager::class.java) ?: return
+        try {
+            lm.removeUpdates(locListener)
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locListener, Looper.getMainLooper())
+            lastLoc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+        } catch (_: Exception) {}
+    }
+
+    private fun onLoc(l: Location) {
+        lastLoc = l
+        val p = LL(l.latitude, l.longitude)
+        NavEngine.update(p, l.speed)
+        Radars.update(p, if (l.hasBearing() && l.speed > 2f) l.bearing else null)
+    }
+
+    // ---------- destino e rota
+    private fun searchDialog() {
+        val input = EditText(this).apply {
+            hint = "Endereço ou lugar (ex.: Av. Paulista 1000, São Paulo)"
+            setSingleLine()
+        }
+        AlertDialog.Builder(this).setTitle("Para onde?").setView(input)
+            .setPositiveButton("Buscar") { _, _ -> doSearch(input.text.toString().trim()) }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun doSearch(q: String) {
+        if (q.isEmpty()) return
+        val near = lastLoc?.let { LL(it.latitude, it.longitude) }
+        toast("Buscando…")
+        Thread {
+            try {
+                val res = Router.search(q, near)
+                main.post {
+                    if (res.isEmpty()) { toast("Nada encontrado"); return@post }
+                    AlertDialog.Builder(this).setTitle("Escolha o destino")
+                        .setItems(res.map { "${it.name}\n${it.detail.take(90)}" }.toTypedArray()) { _, i -> startRoute(res[i]) }
+                        .setNegativeButton("Cancelar", null).show()
+                }
+            } catch (e: Exception) { main.post { toast("Erro na busca: ${e.message}") } }
+        }.start()
+    }
+
+    private fun startRoute(dest: Router.Place) {
+        val l = lastLoc ?: run { toast("Aguardando GPS…"); return }
+        toast("Calculando rota de moto…")
+        Thread {
+            try {
+                val r = Router.route(LL(l.latitude, l.longitude), dest.ll, dest.name)
+                main.post {
+                    NavEngine.start(r)
+                    recenter()
+                    toast(String.format(java.util.Locale.US, "%.1f km · %d min", r.km, (r.sec / 60).toInt()))
+                }
+            } catch (e: Exception) { main.post { toast("Erro na rota: ${e.message}") } }
+        }.start()
+    }
+
+    private fun syncMapLayers() {
+        val style = map?.style ?: return
+        if (shownRoute != NavEngine.version) {
+            shownRoute = NavEngine.version
+            val r = NavEngine.route
+            style.getSourceAs<GeoJsonSource>("route")?.setGeoJson(
+                if (r == null) FeatureCollection.fromFeatures(emptyList<Feature>())
+                else FeatureCollection.fromFeatures(listOf(Feature.fromGeometry(
+                    LineString.fromLngLats(r.pts.map { Point.fromLngLat(it.lon, it.lat) })
+                )))
+            )
+        }
+        if (shownRadars != Radars.version) {
+            shownRadars = Radars.version
+            style.getSourceAs<GeoJsonSource>("radars")?.setGeoJson(
+                FeatureCollection.fromFeatures(Radars.cams.map { Feature.fromGeometry(Point.fromLngLat(it.ll.lon, it.ll.lat)) })
+            )
+        }
+    }
+
+    // ---------- música (sessões de mídia; usa o acesso a notificações)
+    private val sessListener = MediaSessionManager.OnActiveSessionsChangedListener { list -> pickSession(list) }
+    private val mcb = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) { renderMedia() }
+        override fun onPlaybackStateChanged(state: PlaybackState?) { renderMedia() }
+        override fun onSessionDestroyed() { pickSession(msm?.let { safeSessions(it) }) }
+    }
+
+    private fun safeSessions(m: MediaSessionManager): List<MediaController>? =
+        try { m.getActiveSessions(ComponentName(this, NavListener::class.java)) } catch (_: SecurityException) { null }
+
+    private fun setupMedia() {
+        if (!notifListenerOn() || msm != null) return
+        try {
+            val m = getSystemService(MediaSessionManager::class.java) ?: return
+            m.addOnActiveSessionsChangedListener(sessListener, ComponentName(this, NavListener::class.java))
+            msm = m
+            pickSession(safeSessions(m))
+        } catch (_: SecurityException) {}
+    }
+
+    private fun pickSession(list: List<MediaController>?) {
+        val c = list?.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list?.firstOrNull()
+        if (c?.sessionToken != mc?.sessionToken) {
+            mc?.unregisterCallback(mcb)
+            mc = c
+            c?.registerCallback(mcb, main)
+        }
+        renderMedia()
+    }
+
+    private fun renderMedia() {
+        val c = mc
+        val md = c?.metadata
+        if (c == null || md == null) { media.visibility = View.GONE; return }
+        media.visibility = View.VISIBLE
+        mTitle.text = md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "—"
+        mArtist.text = md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+        val art = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: md.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        if (art != null) { mArt.setImageBitmap(art); mArt.visibility = View.VISIBLE } else mArt.visibility = View.GONE
+        mPlay.text = if (c.playbackState?.state == PlaybackState.STATE_PLAYING) "⏸" else "▶"
+    }
+
     // ---------- tela
     private fun chip(tv: TextView, label: String, value: String, color: Int = getColor(R.color.ink)) {
         val sb = SpannableStringBuilder()
@@ -196,8 +413,22 @@ class MainActivity : Activity() {
         status.text = "● ${s.status}"
         status.setTextColor(getColor(if (s.connected) R.color.acc else R.color.dim))
 
-        if (s.navActive) {
-            navCard.visibility = View.VISIBLE
+        val r = NavEngine.route
+        if (r != null) {
+            val m = r.man.getOrNull(NavEngine.next)
+            navIcon.visibility = View.GONE
+            navGlyph.visibility = View.VISIBLE
+            when {
+                NavEngine.arrived -> { navGlyph.text = "🏁"; navTitle.text = "Chegou"; navText.text = r.destName }
+                NavEngine.rerouting -> { navGlyph.text = "⟳"; navTitle.text = "Recalculando…"; navText.text = r.destName }
+                else -> {
+                    navGlyph.text = NavEngine.glyph(m?.type ?: 0)
+                    navTitle.text = NavEngine.fmtDist(NavEngine.distToNext)
+                    navText.text = "${m?.text ?: ""}\nfaltam ${NavEngine.fmtDist(NavEngine.remainM)} · ${(NavEngine.remainSec / 60).toInt()} min"
+                }
+            }
+        } else if (s.navActive) {
+            navGlyph.visibility = View.GONE
             navTitle.text = s.navTitle ?: s.navApp
             navText.text = s.navText ?: ""
             val ic = s.navIcon
@@ -207,11 +438,26 @@ class MainActivity : Activity() {
                 navIcon.visibility = View.VISIBLE
             } else navIcon.visibility = View.GONE
         } else {
-            navTitle.text = "Sem rota"
-            navText.text = if (notifListenerOn()) "Inicie uma rota no Waze ou no Maps"
-            else "Falta permissão de notificações (menu ⋮ → Configuração)"
+            navGlyph.visibility = View.GONE
             navIcon.visibility = View.GONE
+            navTitle.text = "Sem rota"
+            navText.text = "Toque em 🔍 para escolher o destino, ou use o Waze/Maps"
         }
+
+        val cam = Radars.alert
+        val kmh = s.kmh ?: lastLoc?.let { (it.speed * 3.6f).toInt() }
+        when {
+            cam != null -> {
+                val over = cam.max != null && kmh != null && kmh > cam.max
+                radar.text = "📷 RADAR ${cam.max?.let { "$it km/h" } ?: ""} · ${NavEngine.fmtDist(Radars.alertDist)}"
+                radar.alpha = if (over && (System.currentTimeMillis() / 500) % 2 == 0L) 0.55f else 1f
+                radar.visibility = View.VISIBLE
+            }
+            Radars.extActive -> { radar.text = "📷 ${Radars.extText}"; radar.alpha = 1f; radar.visibility = View.VISIBLE }
+            else -> radar.visibility = View.GONE
+        }
+        syncMapLayers()
+
         if (navDebug.visibility == View.VISIBLE) navDebug.text = s.navDebug + "\n\n(toque para fechar)"
 
         val live = s.connected && s.rpm != null
@@ -245,6 +491,9 @@ class MainActivity : Activity() {
         m.add(0, 7, 6, "Escolher a moto")
         m.add(0, 8, 7, "Configuração / permissões")
         m.add(0, 9, 8, "Diagnóstico da navegação")
+        if (NavEngine.active) m.add(0, 10, -1, "Encerrar rota")
+        m.add(0, 11, 9, if (Prefs.voiceOn(this)) "Voz: ligada" else "Voz: desligada")
+        m.add(0, 12, 10, if (Prefs.radarsOn(this)) "Alerta de radar: ligado" else "Alerta de radar: desligado")
         pm.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> toggleConnection()
@@ -258,6 +507,9 @@ class MainActivity : Activity() {
                 7 -> pickBike()
                 8 -> setupWizard()
                 9 -> { navDebug.visibility = View.VISIBLE; render() }
+                10 -> NavEngine.stop()
+                11 -> { Prefs.setVoiceOn(this, !Prefs.voiceOn(this)); Voice.enabled = Prefs.voiceOn(this) }
+                12 -> { Prefs.setRadarsOn(this, !Prefs.radarsOn(this)); Radars.enabled = Prefs.radarsOn(this); render() }
             }
             true
         }
@@ -380,6 +632,8 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         map?.let { m -> m.style?.let { enableLocation(m, it) } }
+        startLocation()
+        setupMedia()
         main.postDelayed({ setupWizard() }, 300)
     }
 

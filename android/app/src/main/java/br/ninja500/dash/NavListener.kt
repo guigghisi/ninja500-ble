@@ -21,6 +21,16 @@ class NavListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName.contains("radarbot", ignoreCase = true)) {
+            val ex = sbn.notification.extras
+            val t = listOfNotNull(
+                ex.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+                ex.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            ).filter { it.isNotBlank() }.joinToString(" · ")
+            BikeState.navDebug = "Radarbot: $t"
+            if (t.isNotBlank()) Radars.setExternal(t)
+            return
+        }
         val app = apps[sbn.packageName] ?: return
         val n = sbn.notification
         val ex = n.extras
@@ -39,6 +49,7 @@ class NavListener : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        if (sbn.packageName.contains("radarbot", ignoreCase = true)) { Radars.setExternal(null); return }
         if (sbn.key == BikeState.navKey) BikeState.clearNav()
     }
 

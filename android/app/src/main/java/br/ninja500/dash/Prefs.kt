@@ -16,4 +16,10 @@ object Prefs {
 
     fun mapOn(c: Context) = sp(c).getBoolean("mapOn", true)
     fun setMapOn(c: Context, v: Boolean) = sp(c).edit().putBoolean("mapOn", v).apply()
+
+    fun voiceOn(c: Context) = sp(c).getBoolean("voiceOn", true)
+    fun setVoiceOn(c: Context, v: Boolean) = sp(c).edit().putBoolean("voiceOn", v).apply()
+
+    fun radarsOn(c: Context) = sp(c).getBoolean("radarsOn", true)
+    fun setRadarsOn(c: Context, v: Boolean) = sp(c).edit().putBoolean("radarsOn", v).apply()
 }
