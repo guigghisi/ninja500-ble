@@ -9,3 +9,7 @@ Página web para ler dados ao vivo do painel da Kawasaki Ninja 500 / Z500 pelo B
 `kawasaki_ble_test.py` faz o mesmo no PC (`pip install bleak`).
 
 Protocolo baseado em [Zen3515/homeassistant-kawasaki-rideology-ble](https://github.com/Zen3515/homeassistant-kawasaki-rideology-ble) (Apache-2.0), testado pelo autor numa Z500. Projeto não oficial, sem relação com a Kawasaki. Use parado; não mexa no celular pilotando.
+
+## App Android (computador de bordo)
+
+Pasta `android/`. Painel em tela cheia com a próxima manobra do Waze/Google Maps + dados da moto e viagem, e uma faixa flutuante por cima do mapa. O GitHub compila sozinho a cada mudança: baixe o APK em **Releases → app → ninja500-dash.apk**.
