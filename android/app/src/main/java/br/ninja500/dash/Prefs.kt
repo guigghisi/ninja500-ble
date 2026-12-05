@@ -13,4 +13,7 @@ object Prefs {
 
     fun overlayY(c: Context) = sp(c).getInt("overlayY", 80)
     fun setOverlayY(c: Context, v: Int) = sp(c).edit().putInt("overlayY", v).apply()
+
+    fun mapOn(c: Context) = sp(c).getBoolean("mapOn", true)
+    fun setMapOn(c: Context, v: Boolean) = sp(c).edit().putBoolean("mapOn", v).apply()
 }

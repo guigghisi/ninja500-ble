@@ -9,7 +9,6 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.PorterDuff
 import android.net.Uri
 import android.os.Build
@@ -17,82 +16,92 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.ImageView
+import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import org.maplibre.android.MapLibre
+import org.maplibre.android.location.LocationComponentActivationOptions
+import org.maplibre.android.location.modes.CameraMode
+import org.maplibre.android.location.modes.RenderMode
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
 
 @SuppressLint("MissingPermission", "SetTextI18n")
 class MainActivity : Activity() {
 
+    companion object {
+        // mapa escuro gratuito (dados © OpenStreetMap, estilo © CARTO)
+        const val MAP_STYLE = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json"
+    }
+
+    private lateinit var mapView: MapView
+    private var map: MapLibreMap? = null
+    private lateinit var mapOff: TextView
     private lateinit var status: TextView
+    private lateinit var navCard: View
     private lateinit var navIcon: ImageView
     private lateinit var navTitle: TextView
     private lateinit var navText: TextView
     private lateinit var navDebug: TextView
-    private lateinit var gear: TextView
+    private lateinit var gauge: RpmGauge
     private lateinit var speed: TextView
-    private lateinit var rpmBar: ProgressBar
-    private lateinit var rpm: TextView
-    private lateinit var water: TextView
-    private lateinit var air: TextView
-    private lateinit var battery: TextView
-    private lateinit var throttle: TextView
-    private lateinit var tripKm: TextView
-    private lateinit var tripTime: TextView
-    private lateinit var tripAvg: TextView
-    private lateinit var tripMax: TextView
-    private lateinit var footer: TextView
-    private lateinit var btnOverlay: Button
-    private lateinit var btnConn: Button
+    private lateinit var thrBar: ProgressBar
+    private lateinit var thr: TextView
+    private lateinit var cWater: TextView
+    private lateinit var cAir: TextView
+    private lateinit var cBat: TextView
+    private lateinit var cTrip: TextView
+    private lateinit var cTime: TextView
+    private lateinit var cMax: TextView
 
     private val listener: () -> Unit = { render() }
     private val main = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        MapLibre.getInstance(this)
         setContentView(R.layout.activity_main)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        mapView = findViewById(R.id.map)
+        mapOff = findViewById(R.id.mapOff)
         status = findViewById(R.id.status)
+        navCard = findViewById(R.id.navCard)
         navIcon = findViewById(R.id.navIcon)
         navTitle = findViewById(R.id.navTitle)
         navText = findViewById(R.id.navText)
         navDebug = findViewById(R.id.navDebug)
-        gear = findViewById(R.id.gear)
+        gauge = findViewById(R.id.gauge)
         speed = findViewById(R.id.speed)
-        rpmBar = findViewById(R.id.rpmBar)
-        rpm = findViewById(R.id.rpm)
-        water = findViewById(R.id.water)
-        air = findViewById(R.id.air)
-        battery = findViewById(R.id.battery)
-        throttle = findViewById(R.id.throttle)
-        tripKm = findViewById(R.id.tripKm)
-        tripTime = findViewById(R.id.tripTime)
-        tripAvg = findViewById(R.id.tripAvg)
-        tripMax = findViewById(R.id.tripMax)
-        footer = findViewById(R.id.footer)
-        btnOverlay = findViewById(R.id.btnOverlay)
-        btnConn = findViewById(R.id.btnConn)
+        thrBar = findViewById(R.id.thrBar)
+        thr = findViewById(R.id.thr)
+        cWater = findViewById(R.id.cWater)
+        cAir = findViewById(R.id.cAir)
+        cBat = findViewById(R.id.cBat)
+        cTrip = findViewById(R.id.cTrip)
+        cTime = findViewById(R.id.cTime)
+        cMax = findViewById(R.id.cMax)
 
-        btnConn.setOnClickListener { toggleConnection() }
-        findViewById<Button>(R.id.btnBike).setOnClickListener { pickBike() }
-        btnOverlay.setOnClickListener { toggleOverlay() }
-        findViewById<Button>(R.id.btnWaze).setOnClickListener { openApp("com.waze") }
-        findViewById<Button>(R.id.btnMaps).setOnClickListener { openApp("com.google.android.apps.maps") }
-        findViewById<Button>(R.id.btnPerm).setOnClickListener { setupWizard() }
-        findViewById<Button>(R.id.btnReset).setOnClickListener {
-            AlertDialog.Builder(this).setMessage("Zerar os dados da viagem?")
-                .setPositiveButton("Zerar") { _, _ -> BikeState.resetTrip() }
-                .setNegativeButton("Cancelar", null).show()
-        }
-        findViewById<View>(R.id.navCard).setOnLongClickListener {
+        findViewById<View>(R.id.btnMenu).setOnClickListener { showMenu(it) }
+        findViewById<View>(R.id.btnCenter).setOnClickListener { recenter() }
+        navCard.setOnLongClickListener {
             navDebug.visibility = if (navDebug.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             render(); true
         }
+        navDebug.setOnClickListener { navDebug.visibility = View.GONE }
+
+        mapView.onCreate(savedInstanceState)
+        setupMap()
 
         if (missingRuntimePerms().isNotEmpty() || !notifListenerOn() || !Settings.canDrawOverlays(this)) {
             setupWizard()
@@ -101,67 +110,158 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- ciclo de vida (o mapa precisa receber todos)
+    override fun onStart() { super.onStart(); mapView.onStart() }
     override fun onResume() {
         super.onResume()
+        mapView.onResume()
         OverlayService.hide(this)
         BikeState.addListener(listener)
         render()
         main.post(ticker)
     }
-
     override fun onPause() {
         BikeState.removeListener(listener)
         main.removeCallbacks(ticker)
-        if (Prefs.overlayAuto(this) && BikeService.running && !isFinishing) OverlayService.show(this)
+        if (Prefs.overlayAuto(this) && BikeService.running && !isFinishing && !isChangingConfigurations) OverlayService.show(this)
+        mapView.onPause()
         super.onPause()
     }
+    override fun onStop() { mapView.onStop(); super.onStop() }
+    override fun onDestroy() { mapView.onDestroy(); super.onDestroy() }
+    override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
+    override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); mapView.onSaveInstanceState(outState) }
 
     private val ticker = object : Runnable {
         override fun run() { render(); main.postDelayed(this, 1000) }
     }
 
+    // ---------- mapa
+    private fun setupMap() {
+        val on = Prefs.mapOn(this)
+        mapView.visibility = if (on) View.VISIBLE else View.INVISIBLE
+        mapOff.visibility = if (on) View.GONE else View.VISIBLE
+        if (!on) return
+        mapView.getMapAsync { m ->
+            map = m
+            m.uiSettings.isCompassEnabled = false
+            m.uiSettings.isRotateGesturesEnabled = true
+            m.setStyle(Style.Builder().fromUri(MAP_STYLE)) { style -> enableLocation(m, style) }
+        }
+    }
+
+    private fun enableLocation(m: MapLibreMap, style: Style) {
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            val lc = m.locationComponent
+            lc.activateLocationComponent(
+                LocationComponentActivationOptions.builder(this, style).useDefaultLocationEngine(true).build()
+            )
+            lc.isLocationComponentEnabled = true
+            lc.renderMode = RenderMode.GPS
+            lc.cameraMode = CameraMode.TRACKING_GPS
+            lc.zoomWhileTracking(16.5)
+            lc.tiltWhileTracking(40.0)
+        } catch (e: Exception) {
+            toast("Mapa sem localização: ${e.message}")
+        }
+    }
+
+    private fun recenter() {
+        val m = map ?: return
+        val style = m.style ?: return
+        try {
+            if (!m.locationComponent.isLocationComponentActivated) { enableLocation(m, style); return }
+            m.locationComponent.cameraMode = CameraMode.TRACKING_GPS
+            m.locationComponent.zoomWhileTracking(16.5)
+        } catch (_: Exception) {}
+    }
+
     // ---------- tela
+    private fun chip(tv: TextView, label: String, value: String, color: Int = getColor(R.color.ink)) {
+        val sb = SpannableStringBuilder()
+        sb.append(label)
+        sb.setSpan(RelativeSizeSpan(0.55f), 0, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        sb.setSpan(ForegroundColorSpan(getColor(R.color.dim)), 0, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        sb.setSpan(StyleSpan(android.graphics.Typeface.NORMAL), 0, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        sb.append("\n")
+        val st = sb.length
+        sb.append(value)
+        sb.setSpan(ForegroundColorSpan(color), st, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        tv.text = sb
+    }
+
     private fun render() {
         val s = BikeState
-        status.text = "● ${s.status}" + (s.vin?.let { "   ·   $it" } ?: "")
-        status.setTextColor(if (s.connected) getColor(R.color.acc) else getColor(R.color.dim))
-        btnConn.text = if (BikeService.running) "Desconectar" else "Conectar"
-        btnOverlay.text = if (Prefs.overlayAuto(this)) "Faixa: auto" else "Faixa: desligada"
+        status.text = "● ${s.status}"
+        status.setTextColor(getColor(if (s.connected) R.color.acc else R.color.dim))
 
         if (s.navActive) {
+            navCard.visibility = View.VISIBLE
             navTitle.text = s.navTitle ?: s.navApp
             navText.text = s.navText ?: ""
             val ic = s.navIcon
             if (ic != null) {
                 navIcon.setImageBitmap(ic)
-                navIcon.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+                navIcon.setColorFilter(getColor(R.color.navInk), PorterDuff.Mode.SRC_IN)
                 navIcon.visibility = View.VISIBLE
             } else navIcon.visibility = View.GONE
         } else {
-            navTitle.text = "Sem navegação"
-            navText.text = if (notifListenerOn()) "Abra o Waze ou o Maps e inicie uma rota"
-            else "Falta permissão de notificações (botão Permissões)"
+            navTitle.text = "Sem rota"
+            navText.text = if (notifListenerOn()) "Inicie uma rota no Waze ou no Maps"
+            else "Falta permissão de notificações (menu ⋮ → Configuração)"
             navIcon.visibility = View.GONE
         }
-        if (navDebug.visibility == View.VISIBLE) navDebug.text = s.navDebug
+        if (navDebug.visibility == View.VISIBLE) navDebug.text = s.navDebug + "\n\n(toque para fechar)"
 
-        gear.text = Fmt.gear(s.gear)
+        val live = s.connected && s.rpm != null
+        gauge.live = live
+        gauge.rpm = s.rpm ?: 0
+        gauge.gear = Fmt.gear(s.gear)
         speed.text = Fmt.int(s.kmh)
-        val r = s.rpm ?: 0
-        rpmBar.progress = r
-        rpmBar.progressTintList = android.content.res.ColorStateList.valueOf(
-            getColor(if (r >= 10500) R.color.hot else R.color.acc)
-        )
-        rpm.text = "${Fmt.int(s.rpm)} rpm"
-        water.text = "Água\n${Fmt.temp(s.water)}C"
-        air.text = "Ar admissão\n${Fmt.temp(s.air)}C"
-        battery.text = "Bateria\n${Fmt.volt(s.battery)}"
-        throttle.text = "Acelerador\n${Fmt.pct(s.throttle)}"
-        tripKm.text = "Distância\n${Fmt.km(s.tripKm)}"
-        tripTime.text = "Em movimento\n${Fmt.dur(s.movingMs)}"
-        tripAvg.text = "Média\n${Fmt.avg(s.tripKm, s.movingMs)}"
-        tripMax.text = "Máximas\n${s.maxKmh} km/h · ${s.maxRpm}"
-        footer.text = "Quadros recebidos: ${s.frames}   ·   Segure o cartão de navegação para ver o diagnóstico   ·   Não mexa no celular pilotando."
+        thrBar.progress = (s.throttle ?: 0f).toInt()
+        thr.text = "acelerador ${Fmt.pct(s.throttle)}"
+
+        val w = s.water
+        chip(cWater, "Água", "${Fmt.temp(w)}C", getColor(if (w != null && w >= 105) R.color.hot else R.color.ink))
+        chip(cAir, "Ar admissão", "${Fmt.temp(s.air)}C")
+        val b = s.battery
+        chip(cBat, "Bateria", Fmt.volt(b), getColor(if (b != null && b < 11.8f) R.color.hot else R.color.ink))
+        chip(cTrip, "Viagem", Fmt.km(s.tripKm))
+        chip(cTime, "Em movimento", Fmt.dur(s.movingMs))
+        chip(cMax, "Máx · média", "${s.maxKmh} · ${Fmt.avg(s.tripKm, s.movingMs).replace(" km/h", "")}")
+    }
+
+    // ---------- menu
+    private fun showMenu(anchor: View) {
+        val pm = PopupMenu(this, anchor)
+        val m = pm.menu
+        m.add(0, 1, 0, if (BikeService.running) "Desconectar da moto" else "Conectar na moto")
+        m.add(0, 2, 1, "Abrir Waze")
+        m.add(0, 3, 2, "Abrir Google Maps")
+        m.add(0, 4, 3, if (Prefs.overlayAuto(this)) "Faixa sobre o mapa: ligada" else "Faixa sobre o mapa: desligada")
+        m.add(0, 5, 4, if (Prefs.mapOn(this)) "Mapa no app: ligado" else "Mapa no app: desligado")
+        m.add(0, 6, 5, "Zerar viagem")
+        m.add(0, 7, 6, "Escolher a moto")
+        m.add(0, 8, 7, "Configuração / permissões")
+        m.add(0, 9, 8, "Diagnóstico da navegação")
+        pm.setOnMenuItemClickListener {
+            when (it.itemId) {
+                1 -> toggleConnection()
+                2 -> openApp("com.waze")
+                3 -> openApp("com.google.android.apps.maps")
+                4 -> toggleOverlay()
+                5 -> { Prefs.setMapOn(this, !Prefs.mapOn(this)); recreate() }
+                6 -> AlertDialog.Builder(this).setMessage("Zerar os dados da viagem?")
+                    .setPositiveButton("Zerar") { _, _ -> BikeState.resetTrip() }
+                    .setNegativeButton("Cancelar", null).show()
+                7 -> pickBike()
+                8 -> setupWizard()
+                9 -> { navDebug.visibility = View.VISIBLE; render() }
+            }
+            true
+        }
+        pm.show()
     }
 
     // ---------- conexão
@@ -225,8 +325,7 @@ class MainActivity : Activity() {
     private fun toggleOverlay() {
         if (!Settings.canDrawOverlays(this)) { openOverlaySettings(); return }
         Prefs.setOverlayAuto(this, !Prefs.overlayAuto(this))
-        toast(if (Prefs.overlayAuto(this)) "A faixa aparece sozinha quando você sair deste app" else "Faixa desligada")
-        render()
+        toast(if (Prefs.overlayAuto(this)) "A faixa aparece quando você abrir o Waze/Maps" else "Faixa desligada")
     }
 
     private fun openApp(pkg: String) {
@@ -236,12 +335,10 @@ class MainActivity : Activity() {
 
     // ---------- permissões
     private fun missingRuntimePerms(): List<String> {
-        val need = mutableListOf<String>()
+        val need = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= 31) {
             need += Manifest.permission.BLUETOOTH_CONNECT
             need += Manifest.permission.BLUETOOTH_SCAN
-        } else {
-            need += Manifest.permission.ACCESS_FINE_LOCATION
         }
         if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
         return need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
@@ -261,14 +358,14 @@ class MainActivity : Activity() {
         val bike = Prefs.mac(this) != null
         fun m(ok: Boolean) = if (ok) "✅" else "⬜"
         val msg = """
-            ${m(perms)} 1. Bluetooth / localização
+            ${m(perms)} 1. Bluetooth e localização (mapa)
             ${m(notif)} 2. Ler notificações (setas do Waze/Maps)
             ${m(overlay)} 3. Mostrar sobre outros apps (faixa)
             ${m(bike)} 4. Escolher a moto
         """.trimIndent()
         val b = AlertDialog.Builder(this).setTitle("Configuração").setMessage(msg)
         when {
-            !perms -> b.setPositiveButton("Permitir Bluetooth") { _, _ -> requestPermissions(missingRuntimePerms().toTypedArray(), 1) }
+            !perms -> b.setPositiveButton("Permitir") { _, _ -> requestPermissions(missingRuntimePerms().toTypedArray(), 1) }
             !notif -> b.setPositiveButton("Abrir: acesso a notificações") { _, _ ->
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 toast("Ative \"Ninja 500 Dash\" e volte")
@@ -282,6 +379,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        map?.let { m -> m.style?.let { enableLocation(m, it) } }
         main.postDelayed({ setupWizard() }, 300)
     }
 

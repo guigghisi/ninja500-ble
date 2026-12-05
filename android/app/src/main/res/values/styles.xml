@@ -1,40 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#FF121416</color>
-    <color name="panel">#FF1C1F22</color>
-    <color name="ink">#FFEEF1EC</color>
-    <color name="dim">#FF8B938C</color>
-    <color name="acc">#FF7BD31F</color>
+    <color name="bg">#FF0D0F11</color>
+    <color name="panel">#FF171A1D</color>
+    <color name="chip">#FF1E2226</color>
+    <color name="ink">#FFF2F5EF</color>
+    <color name="dim">#FF8A938B</color>
+    <color name="acc">#FF8BE22B</color>
     <color name="hot">#FFFF4B3A</color>
-    <color name="line">#FF2C3135</color>
+    <color name="line">#FF2A2F33</color>
+    <color name="navBg">#FF8BE22B</color>
+    <color name="navInk">#FF0D1408</color>
+    <color name="navDim">#CC0D1408</color>
 
-    <style name="Btn">
-        <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">48dp</item>
-        <item name="android:layout_marginEnd">6dp</item>
-        <item name="android:textAllCaps">false</item>
-        <item name="android:textSize">15sp</item>
+    <style name="RoundBtn">
+        <item name="android:layout_width">52dp</item>
+        <item name="android:layout_height">52dp</item>
+        <item name="android:background">@drawable/round_btn</item>
+        <item name="android:elevation">4dp</item>
+        <item name="android:gravity">center</item>
         <item name="android:textColor">@color/ink</item>
-        <item name="android:backgroundTint">@color/line</item>
+        <item name="android:textSize">24sp</item>
+        <item name="android:textStyle">bold</item>
     </style>
 
-    <style name="Row">
+    <style name="ChipRow">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginTop">8dp</item>
         <item name="android:orientation">horizontal</item>
     </style>
 
-    <style name="Cell">
+    <style name="Chip">
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_weight">1</item>
-        <item name="android:layout_marginEnd">8dp</item>
-        <item name="android:background">@drawable/panel</item>
-        <item name="android:padding">10dp</item>
+        <item name="android:layout_marginStart">4dp</item>
+        <item name="android:layout_marginEnd">4dp</item>
+        <item name="android:background">@drawable/chip</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
+        <item name="android:paddingBottom">8dp</item>
         <item name="android:textColor">@color/ink</item>
-        <item name="android:textSize">24sp</item>
+        <item name="android:textSize">22sp</item>
         <item name="android:textStyle">bold</item>
+        <item name="android:maxLines">2</item>
     </style>
 
     <style name="OItem">
@@ -43,7 +53,7 @@
         <item name="android:layout_weight">1</item>
         <item name="android:gravity">center</item>
         <item name="android:textColor">@color/ink</item>
-        <item name="android:textSize">20sp</item>
+        <item name="android:textSize">19sp</item>
         <item name="android:maxLines">1</item>
     </style>
 </resources>
