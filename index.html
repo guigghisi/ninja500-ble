@@ -64,8 +64,8 @@ tr.fresh td.v{color:var(--acc)}
     <ol>
       <li>No celular: Configurações → Apps → Rideology → <b>Forçar parada</b>. Depois desligue e ligue o Bluetooth.</li>
       <li>Ligue a <b>ignição</b> (motor desligado) e fique ao lado da moto.</li>
-      <li>Toque em <b>Conectar na moto</b> com "Mostrar todos" <b>desmarcado</b>. Se a moto aparecer, escolha e pule para o passo 5.</li>
-      <li>Se não aparecer: marque <b>Mostrar todos os dispositivos</b> e tente de novo. Escolha o item que some quando você desliga a ignição (desligue, veja a lista, ligue de novo). Itens "Dispositivo desconhecido" contam.</li>
+      <li>Toque em <b>Conectar na moto</b>. Depois da primeira vez, ela conecta direto, sem lista.</li>
+      <li>Na lista, a moto aparece <b>sem nome</b> ("Dispositivo desconhecido"). Se tiver dúvida, escolha o que some quando você desliga a ignição.</li>
       <li>Se conectar: espere a inicialização terminar, dê partida e veja a tabela <b>Todos os parâmetros</b>.</li>
       <li>Se pedir senha: digite a do painel. Se der erro de pareamento: em Bluetooth do Android, <b>esqueça</b> a moto, e repita (a página vai pedir o pareamento de novo). Depois você pareia o Rideology outra vez.</li>
       <li>Dando certo ou errado: toque em <b>Copiar relatório</b> e cole na conversa.</li>
@@ -93,10 +93,11 @@ tr.fresh td.v{color:var(--acc)}
     <button id="disc" disabled>Desconectar</button>
   </div>
   <div class="row">
-    <label><input type="checkbox" id="all"> Mostrar todos os dispositivos</label>
+    <label><input type="checkbox" id="all" checked> Mostrar todos os dispositivos</label>
+    <label><input type="checkbox" id="auto" checked> Reconectar sozinho</label>
     <label><input type="checkbox" id="raw"> Mostrar frames em hex</label>
     <button id="copy">Copiar log</button>
-    <button id="reconn">Reconectar (já autorizada)</button>
+    <button id="forget">Esquecer moto</button>
     <button id="report">Copiar relatório</button>
   </div>
   <div id="log"></div>
@@ -218,7 +219,7 @@ const P=[
  ['kmh2','Velocidade (escala alternativa)','km/h',0x4A,[9,10],d=>(u16(d,9,10)*0.01220703125).toFixed(1),'wheel_speed'],
  ['gear','Marcha','',0x4A,[13],d=>(d[13]&0x0F)===0?'N':d[13]&0x0F,'gear_position'],
  ['thr','Acelerador','%',0x4A,[14],d=>(d[14]*0.3921568627).toFixed(1),'throttle_position'],
- ['fi','Status injeção','',0x4A,[7,8],d=>(u16(d,7,8)*1e-4*100/140).toFixed(3),'fuel_injection'],
+ ['fi','Injeção (bruto / ms?)','',0x4A,[7,8],d=>`${u16(d,7,8)} / ${(u16(d,7,8)*0.01).toFixed(2)}`,'fuel_injection'],
  ['acc','Aceleração','g',0x4A,[17,18],d=>((((d[17]&1)<<8)|d[18])*0.01-2).toFixed(2),'acceleration'],
  ['lean','Inclinação','°',0x4A,[19,20],d=>((((d[19]&7)<<8)|d[20])*0.1953125-100).toFixed(1),'lean_angle'],
  ['whf','Wheelie (flag)','',0x4A,[21],d=>d[21]&3,'wheelie_flag'],
@@ -265,7 +266,7 @@ const pv={},sup={},fstat={};
 function pRow(p){
   const [k,name,unit,fr,,,flag]=p; const v=pv[k]; const s=flag?sup[flag]:undefined;
   if($('onlySup').checked&&s!==true) return '';
-  const val=v==null?'–':(v==='FF'?'sem dado (FF)':v+(unit?' '+unit:''));
+  const val=s===false?'não suportado':v==null?'–':(v==='FF'?'sem dado (FF)':v+(unit?' '+unit:''));
   const sc=s===true?'<td class="y">sim</td>':s===false?'<td class="n">não</td>':'<td class="n">?</td>';
   return `<tr id="p_${k}"><td>${name}</td><td class="v">${val}</td>${sc}<td class="m">${h2(fr)}</td></tr>`;
 }
@@ -348,10 +349,19 @@ async function gattConnect(d){
     catch(e){log(`  falhou: ${e.name}: ${e.message}`);if(a===3)throw e;await sleep(1500)}
   }
 }
+let manualDisc=false,reconTries=0;
+async function onDisc(){
+  clearInterval(probeTimer);clearInterval(mcTimer);status('desconectado');$('conn').disabled=false;$('disc').disabled=true;
+  log('Desconectado.'+(manualDisc?'':' (pela moto/sinal)'));
+  if(manualDisc||!$('auto').checked||reconTries>=5){manualDisc=false;return}
+  reconTries++;log(`Reconectando automaticamente (${reconTries}/5) em 3 s…`);await sleep(3000);
+  try{await useDevice(dev)}catch(e){explain(e)}
+}
+let mcTimer=null;
 async function useDevice(d){
   dev=d;
   log(`Dispositivo: nome="${dev.name||'(sem nome)'}" id=${dev.id}`);
-  dev.addEventListener('gattserverdisconnected',()=>{status('desconectado');log('Desconectado.');clearInterval(probeTimer);$('conn').disabled=false;$('disc').disabled=true});
+  if(!dev.__h){dev.__h=1;dev.addEventListener('gattserverdisconnected',onDisc)}
   status('conectando…');
   const srv=await gattConnect(dev);
   log('Conectado ao GATT.');
@@ -368,14 +378,16 @@ async function useDevice(d){
   log('Canal de controle ok. Ativando notificações (o Android pode pedir a senha do painel)…');
   for(const u of NOTIFY){
     const c=await svc.getCharacteristic(u);
-    c.addEventListener('characteristicvaluechanged',onNotify);
+    c.oncharacteristicvaluechanged=onNotify;
     try{await c.startNotifications()}
     catch(e){log(`  notificação ${u.slice(0,8)} falhou: ${e.name}: ${e.message}`);throw e}
     log(`  notificação ${u.slice(0,8)} ok`);
   }
   status('conectado',true); $('conn').disabled=true; $('disc').disabled=false;
   await startup();
+  reconTries=0;
   probeTimer=setInterval(()=>{if(dev?.gatt.connected&&Date.now()-lastFrame>20000){lastFrame=Date.now();send(simple(0x41)).catch(()=>{})}},5000);
+  mcTimer=setInterval(()=>{if(dev?.gatt.connected)send(simple(0x41)).catch(()=>{})},10000);
 }
 function explain(e){
   log(`Erro: ${e.name}: ${e.message}`); status('erro');
@@ -386,6 +398,10 @@ function explain(e){
 }
 async function connect(){
   try{
+    if(navigator.bluetooth.getDevices){
+      const list=await navigator.bluetooth.getDevices();
+      if(list.length){log('Usando a moto já autorizada ('+(list[0].name||list[0].id)+'). Para escolher outra, use "Esquecer".');await useDevice(list[0]);return}
+    }
     status('procurando…');
     const opts=$('all').checked
       ?{acceptAllDevices:true,optionalServices:[SVC,...EXTRA]}
@@ -394,23 +410,13 @@ async function connect(){
     await useDevice(await navigator.bluetooth.requestDevice(opts));
   }catch(e){explain(e)}
 }
-async function reconnect(){
-  try{
-    if(!navigator.bluetooth.getDevices){log('Este Chrome não tem getDevices(); use Conectar.');return}
-    const list=await navigator.bluetooth.getDevices();
-    log('Dispositivos já autorizados nesta página: '+(list.map(d=>d.name||d.id).join(', ')||'nenhum'));
-    const d=list.find(x=>/kawasaki/i.test(x.name||''))||list[0];
-    if(!d){log('Nenhum. Use Conectar primeiro.');return}
-    await useDevice(d);
-  }catch(e){explain(e)}
-}
-$('reconn').addEventListener('click',reconnect);
+$('forget').addEventListener('click',async()=>{try{for(const d of await navigator.bluetooth.getDevices())await d.forget();log('Autorização apagada. O próximo Conectar abre a lista.')}catch(e){log('Não consegui esquecer: '+e.message)}});
 $('report').addEventListener('click',async()=>{
   const r=['RELATORIO ninja500-ble',new Date().toString(),navigator.userAgent,'bluetooth API: '+(!!navigator.bluetooth),'',...logLines];
   try{await navigator.clipboard.writeText(r.join('\n'));log('Relatório copiado. Cole na conversa.')}catch{log('Não consegui copiar.')}
 });
 $('conn').addEventListener('click',connect);
-$('disc').addEventListener('click',()=>{dev?.gatt.connected&&dev.gatt.disconnect()});
+$('disc').addEventListener('click',()=>{manualDisc=true;dev?.gatt.connected&&dev.gatt.disconnect()});
 $('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(logLines.join('\n'));log('Log copiado.')}catch{log('Não consegui copiar; selecione o texto manualmente.')}});
 if(!navigator.bluetooth){$('nobt').style.display='block';$('conn').disabled=true}
 render();
